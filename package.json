@@ -25,6 +25,8 @@
   "files": [
     "src/",
     "sounds/",
+    "assets/",
+    "native/macos/pi-hud.swift",
     "start.sh",
     "start.cmd",
     "README.md",

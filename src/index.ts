@@ -7,8 +7,16 @@ import { fileURLToPath } from "node:url";
 
 const EXT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOUNDS_DIR = path.resolve(EXT_DIR, "..", "sounds");
+const ASSETS_DIR = path.resolve(EXT_DIR, "..", "assets");
 const SOUND_DONE = path.join(SOUNDS_DIR, "startup-chime.wav");
 const SOUND_ERROR = path.join(SOUNDS_DIR, "error-buzz.wav");
+const DEFAULT_AVATAR = path.join(ASSETS_DIR, "avatar.jpg");
+const MAC_HUD_SRC = path.resolve(EXT_DIR, "..", "native", "macos", "pi-hud.swift");
+const MAC_HUD_BIN = path.resolve(EXT_DIR, "..", "native", "macos", "pi-hud");
+const DEFAULT_HUD_DURATION_SEC = "5";
+const DEFAULT_HUD_POSITION = "top-right";
+
+let macHudCompiling = false;
 
 const TITLE_PROVIDER = "openai-codex";
 const TITLE_MODEL_ID = "gpt-6.1-terra";
@@ -242,12 +250,104 @@ function sendWindowsToastNotification(title: string, body: string): void {
   }
 }
 
-function sendDesktopNotification(title: string, body: string): void {
+function isMacHudBinaryFresh(): boolean {
+  try {
+    if (!fs.existsSync(MAC_HUD_BIN)) return false;
+    if (!fs.existsSync(MAC_HUD_SRC)) return true;
+    return fs.statSync(MAC_HUD_BIN).mtimeMs >= fs.statSync(MAC_HUD_SRC).mtimeMs;
+  } catch {
+    return false;
+  }
+}
+
+function warmMacHudBinary(): void {
+  if (process.platform !== "darwin") return;
+  if (process.env.PI_ATTENTION_USE_OSC777 === "1") return;
+  if (macHudCompiling || isMacHudBinaryFresh()) return;
+  if (!fs.existsSync(MAC_HUD_SRC)) return;
+
+  macHudCompiling = true;
+  execFile(
+    "swiftc",
+    ["-O", "-framework", "AppKit", "-framework", "QuartzCore", MAC_HUD_SRC, "-o", MAC_HUD_BIN],
+    { timeout: 30000 },
+    () => {
+      macHudCompiling = false;
+    },
+  );
+}
+
+interface DesktopNotificationPayload {
+  kind: AlertKind;
+  title: string;
+  hudTitle: string;
+  hudSubtitle: string;
+  body: string;
+  tty: string | null;
+}
+
+function sendMacHudNotification(payload: DesktopNotificationPayload): boolean {
+  if (process.platform !== "darwin") return false;
+  if (!process.stdout.isTTY) return false;
+  if (process.env.PI_ATTENTION_USE_OSC777 === "1") return false;
+
+  if (!isMacHudBinaryFresh()) {
+    warmMacHudBinary();
+    if (!fs.existsSync(MAC_HUD_BIN)) return false;
+  }
+
+  const customIcon = process.env.PI_ATTENTION_ICON?.trim();
+  const iconPath =
+    customIcon && fs.existsSync(customIcon)
+      ? customIcon
+      : fs.existsSync(DEFAULT_AVATAR)
+        ? DEFAULT_AVATAR
+        : "";
+  const duration = process.env.PI_ATTENTION_DURATION?.trim() || DEFAULT_HUD_DURATION_SEC;
+  const position = process.env.PI_ATTENTION_POSITION?.trim() || DEFAULT_HUD_POSITION;
+
+  const args = [
+    "--kind",
+    payload.kind,
+    "--title",
+    sanitizeOscField(payload.hudTitle, 40) || "π",
+    "--subtitle",
+    sanitizeOscField(payload.hudSubtitle, 48),
+    "--body",
+    sanitizeOscField(payload.body, 120) || "已完成当前轮次",
+    "--duration",
+    duration,
+    "--position",
+    position,
+  ];
+  if (iconPath) {
+    args.push("--icon", iconPath);
+  }
+  if (payload.tty) {
+    args.push("--tty", payload.tty);
+  }
+
+  try {
+    const child = spawn(MAC_HUD_BIN, args, {
+      detached: true,
+      stdio: "ignore",
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sendDesktopNotification(payload: DesktopNotificationPayload): void {
   if (process.platform === "win32" && process.env.TERM_PROGRAM !== "WezTerm") {
-    sendWindowsToastNotification(title, body);
+    sendWindowsToastNotification(payload.title, payload.body);
     return;
   }
-  sendOsc777Notification(title, body);
+  if (process.platform === "darwin" && sendMacHudNotification(payload)) {
+    return;
+  }
+  sendOsc777Notification(payload.title, payload.body);
 }
 
 function extractMessageText(message: unknown): string {
@@ -613,7 +713,11 @@ export default function terminalAttentionExtension(pi: ExtensionAPI): void {
     startAttentionState(ctx, kind);
     playSound(kind === "error" ? SOUND_ERROR : SOUND_DONE);
 
+    const dirName = path.basename(ctx.cwd) || "pi";
     const notifyTitle = baseTabTitle(ctx);
+    const hudTitle = currentTopic || dirName;
+    const hudSubtitle = currentTopic ? dirName : "";
+
     let notifyBody = "已完成当前轮次";
     if (kind === "blocked") {
       notifyBody = promptTitle ? `需要确认：${promptTitle}` : "需要你确认或输入";
@@ -622,12 +726,22 @@ export default function terminalAttentionExtension(pi: ExtensionAPI): void {
     } else if (lastAssistantSummary) {
       notifyBody = lastAssistantSummary;
     }
-    sendDesktopNotification(notifyTitle, notifyBody);
+    sendDesktopNotification({
+      kind,
+      title: notifyTitle,
+      hudTitle,
+      hudSubtitle,
+      body: notifyBody,
+      tty: myTty,
+    });
   };
 
   pi.on("session_start", (_event, ctx) => {
     enableFocusTracking(ctx);
     syncTopicOnSessionChange(ctx);
+    if (isInteractiveTui(ctx)) {
+      warmMacHudBinary();
+    }
   });
 
   pi.on("session_tree", (_event, ctx) => {

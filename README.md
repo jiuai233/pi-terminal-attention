@@ -8,7 +8,7 @@
 - **焦点感知徽标**：终端处于后台时触发提醒，并在标题加上状态徽标（`🔹` 完成、`🔸` 等待确认、`🔻` 出错）；切回当前标签页或输入内容后自动恢复空闲标题。
 - **跨平台焦点识别**：开启终端 Focus Reporting（`DECSET 1004`），切出/切回窗口或标签页时即时响应；macOS Ghostty 额外结合 `osascript` 精确识别当前标签页 TTY，Windows 在未收到焦点事件时通过 `GetForegroundWindow` 进程链兜底。
 - **音效提醒**：内置 `.wav` 音效，macOS 使用 `afplay`，Windows 调用系统 `powershell.exe` 播放 `System.Media.SoundPlayer`。
-- **桌面通知**：macOS（Ghostty）与 WezTerm 发送 `OSC 777` 通知；Windows Terminal 等终端通过静音 WinRT Toast 发送原生桌面通知。
+- **桌面通知**：macOS 默认使用原生悬浮胶囊通知（右上角弹出，5 秒底部倒计时进度条，悬停暂停，向右拖动划掉，点击按 TTY 跳回对应 Ghostty 标签页，支持多任务自动堆叠），缺少 `swiftc` 或设置 `PI_ATTENTION_USE_OSC777=1` 时自动回退 `OSC 777`；Windows Terminal 等终端通过静音 WinRT Toast 发送原生桌面通知，WezTerm 发送 `OSC 777`。
 
 ## 安装
 
@@ -38,4 +38,9 @@ pi install git:github.com/jiuai233/pi-terminal-attention
 ## 环境说明
 
 - **Windows 终端**：推荐使用 Windows Terminal（1.17+）或 WezTerm，二者均支持标签页标题和 Focus Reporting；在其中打开 `pwsh`（PowerShell 7）或 `cmd` 均可正常使用。
+- **macOS 悬浮通知选项**（可选环境变量）：
+  - `PI_ATTENTION_ICON`：自定义头像图片路径（默认使用 `assets/avatar.jpg`）
+  - `PI_ATTENTION_DURATION`：停留秒数（默认 `5`）
+  - `PI_ATTENTION_POSITION`：弹出位置，支持 `top-right`（默认）或 `top-center`
+  - `PI_ATTENTION_USE_OSC777=1`：强制回退为终端 `OSC 777` 通知
 - **自动标题模型**：使用 `openai-codex/gpt-6.1-terra` 生成简短标签标题；未配置该模型凭据时自动跳过，仅显示 `π · <目录名>`。
